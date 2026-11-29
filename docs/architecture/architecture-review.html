@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Architecture review — Data_in</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 4 4; }
+      .leak { stroke: #dc2626; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+      <!-- Header -->
+      <header class="border-b border-slate-200 pb-6">
+        <div class="flex flex-wrap items-baseline justify-between gap-4">
+          <div>
+            <p class="text-xs uppercase tracking-widest text-slate-500">Architecture Review</p>
+            <h1 class="text-3xl font-serif font-bold text-slate-900 mt-1">Data_in — Extraction &amp; DuckLake Pipeline</h1>
+          </div>
+          <span class="text-sm font-mono text-slate-500">2026-11-28</span>
+        </div>
+        <div class="mt-5 flex flex-wrap items-center gap-6 text-xs text-slate-600">
+          <span class="inline-flex items-center gap-2">
+            <span class="w-4 h-3 border border-slate-400 bg-white inline-block"></span>
+            Module
+          </span>
+          <span class="inline-flex items-center gap-2">
+            <span class="w-5 border-t-2 border-dashed border-slate-500 inline-block"></span>
+            Seam
+          </span>
+          <span class="inline-flex items-center gap-2">
+            <span class="w-5 border-t-2 border-red-600 inline-block"></span>
+            Leakage
+          </span>
+          <span class="inline-flex items-center gap-2">
+            <span class="w-4 h-3 deep border border-slate-900 inline-block"></span>
+            Deep module
+          </span>
+        </div>
+      </header>
+
+      <!-- Candidates -->
+      <section id="candidates" class="space-y-10">
+        <!-- Candidate 1 -->
+        <article id="candidate-1" class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="text-xl font-bold text-slate-900">1. Restore the DuckLake module seam out of gemini_ocr</h2>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-slate-100 text-slate-700">in-process</span>
+            </div>
+          </div>
+
+          <div class="font-mono text-xs text-slate-600 bg-stone-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
+            src/gemini_ocr/ducklake/* · frontend/app.py · frontend/lakehouse_routes.py · scripts/run_lakehouse.py · tests/conftest.py · tests/test_ducklake_*.py
+          </div>
+
+          <!-- Mermaid graph -->
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before — broken seam &amp; nested context</div>
+              <pre class="mermaid">
+flowchart LR
+  FE["frontend/app.py"] -. "from ducklake (FAILS)" .-> MISSING["src/ducklake ❌"]
+  CLI["scripts/run_lakehouse.py"] -. "from ducklake (FAILS)" .-> MISSING
+  subgraph OCR["src/gemini_ocr/"]
+    DL["ducklake/ (hidden)"]
+  end
+  classDef leak stroke:#dc2626,stroke-width:2px,color:#dc2626;
+  class MISSING leak;
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-2">After — peer module at top-level seam</div>
+              <pre class="mermaid">
+flowchart LR
+  FE["frontend/lakehouse_routes.py"] --> DL["src/ducklake/ (Deep Module)"]
+  CLI["scripts/run_lakehouse.py"] --> DL
+  DL --> EXT["src/* Extraction Modules"]
+  classDef deep fill:#0f172a,color:#f8fafc,stroke:#0f172a;
+  class DL deep;
+              </pre>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div>
+              <span class="text-xs uppercase tracking-wider font-semibold text-red-700">Problem</span>
+              <p class="mt-1 text-slate-700">Nesting the DuckLake module inside <code class="font-mono text-xs">gemini_ocr</code> broke 6 callers and 5 test modules at import time, coupling the lakehouse to one extraction module.</p>
+            </div>
+            <div>
+              <span class="text-xs uppercase tracking-wider font-semibold text-emerald-700">Solution</span>
+              <p class="mt-1 text-slate-700">Restore <code class="font-mono text-xs">src/ducklake/</code> as a peer top-level package alongside the 6 extraction modules and align <code class="font-mono text-xs">pyproject.toml</code> and <code class="font-mono text-xs">CONTEXT-MAP.md</code>.</p>
+            </div>
+          </div>
+
+          <ul class="flex flex-wrap gap-2 text-xs text-slate-700">
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Unblocks all 5 broken test suites</li>
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Seam matches CONTEXT-MAP peer contexts</li>
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Zero coupling to gemini_ocr internals</li>
+          </ul>
+        </article>
+
+        <!-- Candidate 2 -->
+        <article id="candidate-2" class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="text-xl font-bold text-slate-900">2. Consolidate Extraction Run intake behind a deep Extraction module</h2>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-slate-100 text-slate-700">ports &amp; adapters</span>
+            </div>
+          </div>
+
+          <div class="font-mono text-xs text-slate-600 bg-stone-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
+            frontend/app.py (916 lines) · src/gemini_ocr/ · src/telegram_parser/ · src/database_parser/ · src/youtube_parser/ · src/survey_extractor/ · src/telemetry/
+          </div>
+
+          <!-- Cross-section diagram -->
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[290px]">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — 6 shallow route handlers duplicate intake &amp; JSONL logging</div>
+              <div class="space-y-2">
+                <div class="h-10 border-l-4 border-red-500 bg-white px-3 flex items-center justify-between text-xs shadow-xs">
+                  <span class="font-mono">POST /api/ocr</span>
+                  <span class="text-red-600">reads bytes + calls OCR + logs</span>
+                </div>
+                <div class="h-10 border-l-4 border-red-500 bg-white px-3 flex items-center justify-between text-xs shadow-xs">
+                  <span class="font-mono">POST /api/telegram/convert</span>
+                  <span class="text-red-600">reads bytes + stages + logs JSONL</span>
+                </div>
+                <div class="h-10 border-l-4 border-red-500 bg-white px-3 flex items-center justify-between text-xs shadow-xs">
+                  <span class="font-mono">POST /api/database/convert</span>
+                  <span class="text-red-600">reads bytes + parses + logs JSONL</span>
+                </div>
+                <div class="h-10 border-l-4 border-red-500 bg-white px-3 flex items-center justify-between text-xs shadow-xs">
+                  <span class="font-mono">POST /api/youtube|surveys|telemetry</span>
+                  <span class="text-red-600">3× more sync I/O + 5× history loops</span>
+                </div>
+              </div>
+              <p class="text-[11px] text-red-700 mt-3">Leakage: Source Artifact validation, JSONL format, and thread-offloading live in HTTP routes.</p>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 flex flex-col justify-between min-h-[290px]">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — thin HTTP adapter over one deep Extraction Run module</div>
+              <div class="space-y-3">
+                <div class="h-12 border-l-4 border-slate-400 bg-white px-3 flex items-center justify-between text-xs">
+                  <span class="font-semibold uppercase tracking-wider text-slate-600">HTTP Transport Adapter</span>
+                  <span class="font-mono text-slate-500">asyncio.to_thread + size cap</span>
+                </div>
+                <div class="border-t-2 border-dashed border-slate-400 my-1 relative">
+                  <span class="text-[10px] uppercase tracking-wider bg-stone-50 px-2 text-slate-500 absolute -top-2 left-3">Seam</span>
+                </div>
+                <div class="deep text-white rounded-xl p-4 space-y-2">
+                  <div class="text-xs uppercase tracking-wider font-bold text-emerald-300">Extraction Run Module (Deep)</div>
+                  <div class="text-xs text-slate-300">Accepts Source Artifact + 6 extractor adapters</div>
+                  <div class="grid grid-cols-2 gap-1.5 pt-1 text-[11px] text-slate-300 font-mono">
+                    <div class="bg-slate-800/80 rounded px-2 py-1">validate_artifact()</div>
+                    <div class="bg-slate-800/80 rounded px-2 py-1">run_extractor()</div>
+                    <div class="bg-slate-800/80 rounded px-2 py-1">append_run_log()</div>
+                    <div class="bg-slate-800/80 rounded px-2 py-1">read_history()</div>
+                  </div>
+                </div>
+              </div>
+              <p class="text-[11px] text-emerald-700 mt-3">Locality: one Extraction Run envelope format across all 6 adapters.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div>
+              <span class="text-xs uppercase tracking-wider font-semibold text-red-700">Problem</span>
+              <p class="mt-1 text-slate-700"><code class="font-mono text-xs">frontend/app.py</code> duplicates <code class="font-mono text-xs">Source Artifact</code> reading, JSONL history scanning, and ad-hoc log envelopes across 6 shallow handlers while blocking the async event loop.</p>
+            </div>
+            <div>
+              <span class="text-xs uppercase tracking-wider font-semibold text-emerald-700">Solution</span>
+              <p class="mt-1 text-slate-700">Introduce a deep <code class="font-mono text-xs">Extraction Run</code> intake module that owns artifact validation, thread-safe execution, and unified JSONL persistence behind one interface.</p>
+            </div>
+          </div>
+
+          <div class="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+            <strong>ADR-0002 alignment:</strong> Preserves the 6 upstream parser implementations untouched while standardizing the <code class="font-mono">logs/*_log.jsonl</code> seam they emit into.
+          </div>
+
+          <ul class="flex flex-wrap gap-2 text-xs text-slate-700">
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Locality: 5× history code collapses to 1</li>
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Leverage: 6 adapters share one test surface</li>
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Fixes event-loop blocking in FastAPI</li>
+          </ul>
+        </article>
+
+        <!-- Candidate 3 -->
+        <article id="candidate-3" class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="text-xl font-bold text-slate-900">3. Unify per-source Bronze reading and Silver conforming per adapter</h2>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-slate-100 text-slate-700">local-substitutable</span>
+            </div>
+          </div>
+
+          <div class="font-mono text-xs text-slate-600 bg-stone-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
+            src/gemini_ocr/ducklake/adapters/*.py · src/gemini_ocr/ducklake/silver.py (765 lines)
+          </div>
+
+          <!-- Mass diagram -->
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 min-h-[290px] flex flex-col justify-between">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — split knowledge across 6 adapters + 765-line silver.py</div>
+              <div class="flex items-end gap-4 h-44 px-2">
+                <div class="flex-1 flex flex-col items-center gap-1">
+                  <div class="w-full h-16 border border-slate-400 bg-white rounded p-2 text-[11px] text-center flex items-center justify-center">6 Source Adapters<br/>(unwrap JSONL)</div>
+                  <span class="text-[10px] text-slate-500">Shallow</span>
+                </div>
+                <div class="text-red-600 font-bold text-sm pb-16">⇄ leak</div>
+                <div class="flex-1 flex flex-col items-center gap-1">
+                  <div class="w-full h-36 border-2 border-red-400 bg-red-50/40 rounded p-2 text-[11px] text-center flex flex-col justify-center">
+                    <span class="font-bold text-red-800">silver.py</span>
+                    <span class="text-red-700">Knows all 6 payload schemas + dedup SQL</span>
+                  </div>
+                  <span class="text-[10px] text-red-600">No locality</span>
+                </div>
+              </div>
+              <p class="text-[11px] text-red-700 mt-2">Adding or changing one source requires editing both its adapter and the 765-line monolith.</p>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 min-h-[290px] flex flex-col justify-between">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — one deep module per source owns Bronze + Silver</div>
+              <div class="flex items-center gap-3 h-44 px-2">
+                <div class="w-2/5 h-24 border border-slate-400 bg-white rounded-lg p-3 flex flex-col justify-center text-center">
+                  <span class="text-xs font-bold uppercase tracking-wider text-slate-700">Pipeline Core</span>
+                  <span class="text-[11px] text-slate-500 mt-1">Small interface:<br/>Bronze + Silver + Gate</span>
+                </div>
+                <div class="border-t-2 border-dashed border-slate-500 flex-1 relative">
+                  <span class="text-[10px] uppercase tracking-wider text-slate-500 absolute -top-4 left-2">Seam</span>
+                </div>
+                <div class="w-2/5 h-40 deep text-white rounded-xl p-3 flex flex-col justify-center">
+                  <span class="text-xs font-bold text-emerald-300 uppercase tracking-wider">6 Source Modules</span>
+                  <span class="text-[11px] text-slate-300 mt-2">Each adapter owns its Bronze extraction AND Silver table SQL</span>
+                </div>
+              </div>
+              <p class="text-[11px] text-emerald-700 mt-2">Locality: each source schema lives in one place and is tested in isolation.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div>
+              <span class="text-xs uppercase tracking-wider font-semibold text-red-700">Problem</span>
+              <p class="mt-1 text-slate-700">Source payload knowledge leaks across two places: each <code class="font-mono text-xs">SourceAdapter</code> extracts Bronze envelopes while a single 765-line <code class="font-mono text-xs">silver.py</code> hardcodes all 6 Silver schemas.</p>
+            </div>
+            <div>
+              <span class="text-xs uppercase tracking-wider font-semibold text-emerald-700">Solution</span>
+              <p class="mt-1 text-slate-700">Co-locate each source's Bronze reader and Silver conformer behind the same source adapter seam, shrinking <code class="font-mono text-xs">silver.py</code> into a small coordinator.</p>
+            </div>
+          </div>
+
+          <ul class="flex flex-wrap gap-2 text-xs text-slate-700">
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Locality: 1 file per source schema</li>
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Leverage: Pipeline Core stays source-agnostic</li>
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Tests verify each source independently</li>
+          </ul>
+        </article>
+
+        <!-- Candidate 4 -->
+        <article id="candidate-4" class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="text-xl font-bold text-slate-900">4. Collapse Lakehouse Batch commit &amp; Quality Gate rollback</h2>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-slate-100 text-slate-700">in-process</span>
+            </div>
+          </div>
+
+          <div class="font-mono text-xs text-slate-600 bg-stone-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
+            src/gemini_ocr/ducklake/service.py (538 lines) · src/gemini_ocr/ducklake/quality.py (273 lines) · src/gemini_ocr/ducklake/gold.py (207 lines)
+          </div>
+
+          <!-- Call-graph collapse -->
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 min-h-[290px] flex flex-col justify-between">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — Gold Marts materialize before BLOCKED rollback</div>
+              <div class="space-y-2 text-xs font-mono">
+                <div class="p-2 bg-white border border-slate-300 rounded">1. stage_bronze_batch()</div>
+                <div class="p-2 bg-white border border-slate-300 rounded">2. build_silver_tables()</div>
+                <div class="p-2 bg-white border border-slate-300 rounded">3. quality_gate.evaluate_and_materialize()</div>
+                <div class="p-2 bg-red-50 border border-red-400 text-red-800 rounded">4. build_gold_marts() ← reads pre-rollback counts!</div>
+                <div class="p-2 bg-white border border-slate-300 rounded">5. unlink blocked Bronze files (too late)</div>
+              </div>
+              <p class="text-[11px] text-red-700 mt-2">Leakage: Quality Gate status must be re-checked by service.py to roll back Bronze and skip Gold pointers.</p>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 min-h-[290px] flex flex-col justify-between">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — Ingestion Batch executes Gate → Rollback → Gold</div>
+              <div class="deep text-white rounded-xl p-4 space-y-2.5">
+                <div class="text-xs uppercase tracking-wider font-bold text-emerald-300">Ingestion Batch Runner (Deep)</div>
+                <div class="text-xs text-slate-300 font-mono bg-slate-800/80 rounded p-2 opacity-85">1. Stage Bronze + build Silver</div>
+                <div class="text-xs text-slate-300 font-mono bg-slate-800/80 rounded p-2 opacity-85">2. Quality Gate + rollback BLOCKED Bronze</div>
+                <div class="text-xs text-emerald-200 font-mono bg-slate-800/80 rounded p-2">3. Build Gold Marts from committed state</div>
+                <div class="text-xs text-slate-300 font-mono bg-slate-800/80 rounded p-2 opacity-85">4. Atomic manifest + watermark commit</div>
+              </div>
+              <p class="text-[11px] text-emerald-700 mt-2">Invariant: Gold Marts never observe uncommitted or BLOCKED Bronze rows.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div>
+              <span class="text-xs uppercase tracking-wider font-semibold text-red-700">Problem</span>
+              <p class="mt-1 text-slate-700"><code class="font-mono text-xs">LakehouseService.run_batch</code> builds <code class="font-mono text-xs">gold_ingestion_overview</code> before rolling back <code class="font-mono text-xs">BLOCKED</code> sources, leaking pre-rollback counts into committed Gold Marts.</p>
+            </div>
+            <div>
+              <span class="text-xs uppercase tracking-wider font-semibold text-emerald-700">Solution</span>
+              <p class="mt-1 text-slate-700">Order the <code class="font-mono text-xs">Ingestion Batch</code> pipeline so <code class="font-mono text-xs">Quality Gate</code> evaluation and <code class="font-mono text-xs">BLOCKED</code> rollback complete before <code class="font-mono text-xs">Gold Mart</code> materialization.</p>
+            </div>
+          </div>
+
+          <ul class="flex flex-wrap gap-2 text-xs text-slate-700">
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Locality: commit invariants in one sequence</li>
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Tests verify BLOCKED batches end-to-end</li>
+            <li class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200">Eliminates stale pre-rollback overview</li>
+          </ul>
+        </article>
+      </section>
+
+      <!-- Top recommendation -->
+      <section id="top-recommendation" class="rounded-2xl deep text-white p-8 space-y-3">
+        <p class="text-xs uppercase tracking-widest text-emerald-300 font-semibold">Top Recommendation</p>
+        <h2 class="text-2xl font-serif font-bold">Start with #1 (Restore the DuckLake seam), then #2 (Extraction Run module)</h2>
+        <p class="text-sm text-slate-300 max-w-3xl">
+          Restoring <code class="font-mono text-emerald-300">src/ducklake/</code> immediately fixes the 5 failing test modules and unblocks the app, and consolidating <code class="font-mono text-emerald-300">frontend/app.py</code> behind one deep Extraction Run module removes the 6× duplication before any layered pipeline refactor begins.
+        </p>
+        <div class="pt-2 flex flex-wrap gap-4 text-xs font-semibold">
+          <a href="#candidate-1" class="text-emerald-300 hover:underline">Jump to Candidate 1 →</a>
+          <a href="#candidate-2" class="text-emerald-300 hover:underline">Jump to Candidate 2 →</a>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
